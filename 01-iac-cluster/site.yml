@@ -1,0 +1,188 @@
+---
+- name: Prepare all Kubernetes nodes (idempotent)
+  hosts: k8s
+  become: true
+  vars:
+    k8s_minor: "v1.31"
+  tasks:
+    - name: Disable swap at runtime when active
+      ansible.builtin.command: swapoff -a
+      when: ansible_swaptotal_mb | int > 0
+      changed_when: ansible_swaptotal_mb | int > 0
+
+    - name: Persist swap disable across reboots
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^(\s*[^#\s]+\s+\S+\s+swap\s+.*)$'
+        replace: '# \1'
+
+    - name: Install base prerequisites and containerd
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gpg
+          - containerd
+        state: present
+        update_cache: true
+
+    - name: Persist required kernel modules
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/k8s.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+      register: k8s_modules
+
+    - name: Load kernel modules when config changes
+      ansible.builtin.command: "modprobe {{ item }}"
+      loop:
+        - overlay
+        - br_netfilter
+      when: k8s_modules.changed
+
+    - name: Configure Kubernetes sysctl parameters
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-k8s.conf
+        mode: "0644"
+        content: |
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward                 = 1
+      notify: Reload sysctl
+
+    - name: Ensure containerd config directory exists
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        mode: "0755"
+
+    - name: Generate default containerd config once
+      ansible.builtin.shell: containerd config default > /etc/containerd/config.toml
+      args:
+        creates: /etc/containerd/config.toml
+      notify: Restart containerd
+
+    - name: Enforce SystemdCgroup = true for containerd
+      ansible.builtin.replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+      notify: Restart containerd
+
+    - name: Ensure containerd is enabled and running
+      ansible.builtin.systemd:
+        name: containerd
+        state: started
+        enabled: true
+
+    - name: Ensure apt keyrings directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Install pinned Kubernetes apt repository key
+      ansible.builtin.get_url:
+        url: "https://pkgs.k8s.io/core:/stable:/{{ k8s_minor }}/deb/Release.key"
+        dest: /etc/apt/keyrings/kubernetes-apt.asc
+        mode: "0644"
+
+    - name: Configure pinned Kubernetes apt source
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/kubernetes.list
+        mode: "0644"
+        content: |
+          deb [signed-by=/etc/apt/keyrings/kubernetes-apt.asc] https://pkgs.k8s.io/core:/stable:/{{ k8s_minor }}/deb/ /
+
+    - name: Install kubelet, kubeadm, and kubectl
+      ansible.builtin.apt:
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+        state: present
+        update_cache: true
+
+    - name: Hold Kubernetes packages to prevent unintended version skew
+      ansible.builtin.dpkg_selections:
+        name: "{{ item }}"
+        selection: hold
+      loop:
+        - kubelet
+        - kubeadm
+        - kubectl
+
+    - name: Ensure kubelet is enabled
+      ansible.builtin.systemd:
+        name: kubelet
+        enabled: true
+
+    - name: Flush handlers before cluster bootstrap
+      ansible.builtin.meta: flush_handlers
+
+  handlers:
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+        enabled: true
+
+- name: Check existing worker cluster membership
+  hosts: workers
+  become: true
+  tasks:
+    - name: Stat kubelet.conf to detect already-joined workers
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kubelet_conf
+
+- name: Bootstrap control plane once (idempotent via creates)
+  hosts: control_plane
+  become: true
+  tasks:
+    - name: Initialize cluster with kubeadm
+      ansible.builtin.command: >
+        kubeadm init
+        --apiserver-advertise-address={{ private_ip }}
+        --pod-network-cidr=10.244.0.0/16
+      args:
+        creates: /etc/kubernetes/admin.conf
+
+    - name: Generate short-lived join token only when unjoined workers exist
+      ansible.builtin.command: kubeadm token create --ttl 2h --print-join-command
+      register: join_cmd
+      changed_when: false
+      when: false in (groups['workers'] | map('extract', hostvars, ['kubelet_conf', 'stat', 'exists']) | list)
+
+    - name: Share join command with workers
+      ansible.builtin.set_fact:
+        kubeadm_join_command: "{{ join_cmd.stdout }}"
+      when: join_cmd is not skipped
+
+- name: Join unjoined worker nodes once
+  hosts: workers
+  become: true
+  tasks:
+    - name: Join worker to cluster if not already joined
+      ansible.builtin.command: "{{ hostvars[groups['control_plane'][0]]['kubeadm_join_command'] }}"
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+      when: not kubelet_conf.stat.exists
+
+- name: Rolling worker upgrade template (run explicitly with --tags upgrade)
+  hosts: workers
+  become: true
+  serial: 1
+  tags:
+    - never
+    - upgrade
+  tasks:
+    - name: Rolling upgrade sequence reminder
+      ansible.builtin.debug:
+        msg: "Drain {{ inventory_hostname }} -> unhold/upgrade kubeadm & kubelet -> uncordon before advancing to the next worker."
