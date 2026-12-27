@@ -1,10 +1,10 @@
 # 01 — Rebuildable Multi-Node Kubernetes Cluster
 
-End-to-end pattern for rebuilding a 3-node Kubernetes cluster from an empty cloud account using **Terraform** (infrastructure + generated inventory), **Ansible** (idempotent node prep + `kubeadm`), and **Argo CD** (declarative GitOps releases).
+E2E pattern for rebuilding a 3-node Kubernetes cluster from an empty cloud account using **Terraform** (infra + generated inventory), **Ansible** (idempotent node prep + `kubeadm`), and **Argo CD** (declarative GitOps releases).
 
 ## The 6 Operational Rules Behind This Code
 
-1. **Fix the code, never the node.** If a build fails mid-run, patch the Terraform or Ansible code—not the live VM—so the next rebuild from zero succeeds cleanly.
+1. **Fix the code, never the node.** If a build fails mid-run, patch the Terraform or Ansible code, not the live VM, so the next rebuild from zero succeeds cleanly.
 2. **Generated inventory eliminates drift.** Terraform owns the node count (`count = 3`) and writes `inventory.ini` directly via `local_file`, so IPs and roles are never hardcoded twice.
 3. **True idempotency (`changed=0` on repeat runs).** Nightly reruns break when imperative commands (`kubeadm init`, `kubeadm join`, `modprobe`, `swapoff`) run blindly. Guarding bootstrap tasks with `creates:` and checking actual state keeps repeat runs green.
 4. **Git is the single source of truth.** Argo CD reconciles the live cluster continuously (`prune: true`, `selfHeal: true`). A release is a commit, a rollback is a `git revert`, and a manual `kubectl edit` is drift.
