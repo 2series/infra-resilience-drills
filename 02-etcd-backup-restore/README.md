@@ -1,17 +1,18 @@
 # 02 — etcd Backup, Integrity Check & Restore
 
-Reproducible scripts for snapshotting a `kubeadm` cluster’s etcd state, verifying snapshot integrity, and restoring to a clean data directory without overwriting live files.
+Reproducible scripts for snapshotting a `kubeadm` cluster’s etcd state, verifying snapshot integrity, and restoring cleanly without overwriting live files or leaving stale Kubernetes watch caches.
 
 ## Design Choices
 
-- **Verify before trusting.** `backup.sh` checks snapshot structure (`etcdutl snapshot status`, falling back to `etcdctl` on older releases) and writes a `SHA-256` checksum locked to `chmod 600`.
-- **Safe restore path.** `restore.sh` verifies the checksum by comparing hashes directly (works even after copying files to a clean machine under a new path) and refuses to overwrite an existing `DATA_DIR`.
+- **Verify before trusting.** `backup.sh` validates `RETENTION_DAYS`, prevents same-second filename collisions (`timestamp-PID`), checks snapshot integrity (`etcdutl snapshot status`, falling back to `etcdctl` on older releases), and writes a `SHA-256` checksum locked to `chmod 600`.
+- **Cache-safe Kubernetes restore.** `restore.sh` requires a compatible `etcdutl` supporting `--bump-revision` and `--mark-compacted` (and fails before creating `DATA_DIR` if missing). Bumping the revision higher than any revision observed since the snapshot forces Kubernetes API watches/informers to relist instead of serving stale cached state after rollback.
+- **Path-safe checksum verification.** `restore.sh` strips filename escape prefixes from `.sha256` sidecars, computes the hash over stdin, and refuses to overwrite an existing `DATA_DIR`.
 - **Zero silent failures.** Both scripts run under `set -euo pipefail`, validate required binaries and certificates up front, and pass `shellcheck -S warning`.
 
 ## Files
 
-- `backup.sh` — Takes a timestamped snapshot, verifies status, records its SHA-256 hash, prints elapsed backup time, and prunes snapshots older than `RETENTION_DAYS` (default `7`).
-- `restore.sh` — Validates the SHA-256 hash, restores the snapshot into a fresh directory (`DATA_DIR`), prints elapsed restore time, and lists the static-pod cutover steps.
+- `backup.sh` — Validates retention inputs, takes a collision-safe snapshot, verifies status, writes a SHA-256 sidecar, logs elapsed backup time, and prunes snapshots older than `RETENTION_DAYS` (default `7`).
+- `restore.sh` — Validates `etcdutl` capabilities and SHA-256 integrity, restores into a fresh directory (`DATA_DIR`) with `--bump-revision` and `--mark-compacted`, logs elapsed restore time, and prints cutover steps.
 
 ## Usage
 
@@ -33,7 +34,8 @@ sudo DATA_DIR="/var/lib/etcd-restored" \
      NODE_NAME="k8s-cp-0" \
      INITIAL_CLUSTER="k8s-cp-0=https://10.0.0.10:2380" \
      INITIAL_ADVERTISE_PEER_URLS="https://10.0.0.10:2380" \
-     ./restore.sh /var/backups/etcd/etcd-snapshot-YYYYMMDDTHHMMSSZ.db
+     BUMP_REVISION=1000000000 \
+     ./restore.sh /var/backups/etcd/etcd-snapshot-YYYYMMDDTHHMMSSZ-PID.db
 ```
 
 ## Static-Pod Cutover & Verification
@@ -47,6 +49,8 @@ sudo DATA_DIR="/var/lib/etcd-restored" \
 kubectl get nodes
 kubectl get pods -A
 ```
+
+> **Note on surviving controllers:** Because `restore.sh` enforces `--bump-revision` and `--mark-compacted`, Kubernetes informers re-sync cleanly from the bumped revision. If you ever perform a manual restore without revision bumping/compaction, restart surviving control-plane and cluster controllers (`kube-controller-manager`, `kube-scheduler`, and custom operators) so stale watch caches cannot persist removed objects.
 
 ## Notes on RTO & Off-Host Copies
 
