@@ -11,6 +11,11 @@ RETENTION_DAYS="${RETENTION_DAYS:-7}"
 
 export ETCDCTL_API=3
 
+if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: RETENTION_DAYS must be a non-negative integer (got: $RETENTION_DAYS)" >&2
+  exit 1
+fi
+
 for bin in etcdctl sha256sum date find; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "ERROR: required command not found: $bin" >&2
@@ -28,8 +33,14 @@ done
 mkdir -p "$BACKUP_DIR"
 
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-snapshot_file="${BACKUP_DIR}/etcd-snapshot-${timestamp}.db"
+snapshot_file="${BACKUP_DIR}/etcd-snapshot-${timestamp}-$$.db"
 checksum_file="${snapshot_file}.sha256"
+
+if [[ -e "$snapshot_file" || -e "$checksum_file" ]]; then
+  echo "ERROR: target snapshot path already exists: $snapshot_file" >&2
+  exit 1
+fi
+
 start_ts="$(date +%s)"
 
 echo "Taking etcd snapshot -> ${snapshot_file}"
