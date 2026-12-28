@@ -1,0 +1,63 @@
+name: CI Validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  shell-and-yaml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install yamllint and shellcheck
+        run: sudo apt-get update && sudo apt-get install -y yamllint shellcheck
+
+      - name: Lint YAML files
+        run: |
+          yamllint -d "{extends: relaxed, rules: {line-length: disable}}" .
+
+      - name: Check shell scripts
+        run: |
+          scripts=$(find . -type f -name '*.sh')
+          if [ -n "$scripts" ]; then
+            echo "$scripts" | xargs shellcheck -S warning
+          else
+            echo "No shell scripts found yet."
+          fi
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Check formatting and validate Terraform
+        working-directory: 01-iac-cluster
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate
+
+  ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ansible-core
+        run: pip install ansible-core
+
+      - name: Syntax-check Ansible playbook
+        run: ansible-playbook --syntax-check 01-iac-cluster/site.yml
