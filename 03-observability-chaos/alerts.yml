@@ -3,7 +3,7 @@ groups:
     rules:
       - alert: HostCpuSaturationHigh
         expr: |
-          node_load1 / count by (instance) (node_cpu_seconds_total{mode="idle"}) > 1.5
+          node_load1 / on (instance) count by (instance) (node_cpu_seconds_total{mode="idle"}) > 1.5
         for: 5m
         labels:
           severity: warning
@@ -37,38 +37,40 @@ groups:
 
       - alert: PodContainerOOMKilled
         expr: |
-          kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+          (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1)
+            and on (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[15m]) > 0)
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "Container OOMKilled in {{ $labels.namespace }}/{{ $labels.pod }}"
-          description: "Last termination reason was OOMKilled; check memory limits and heap usage."
+          description: "Container {{ $labels.container }} restarted following an OOM kill; inspect memory limits."
 
   - name: ingress-and-dns
     rules:
       - alert: IngressUpstreamGatewayErrors
         expr: |
-          sum by (ingress, status) (rate(nginx_ingress_controller_requests{status=~"502|504"}[5m]))
-            / sum by (ingress) (rate(nginx_ingress_controller_requests[5m])) > 0.02
+          sum by (namespace, ingress, status) (rate(nginx_ingress_controller_requests{status=~"502|504"}[5m]))
+            / ignoring (status) group_left ()
+          sum by (namespace, ingress) (rate(nginx_ingress_controller_requests[5m])) > 0.02
         for: 3m
         labels:
           severity: critical
         annotations:
-          summary: "Elevated HTTP {{ $labels.status }} errors on ingress {{ $labels.ingress }}"
-          description: "502 (bad gateway/refused) or 504 (upstream timeout) rate exceeds 2% over 5m."
+          summary: "Elevated HTTP {{ $labels.status }} errors on {{ $labels.namespace }}/{{ $labels.ingress }}"
+          description: "502 (bad gateway) or 504 (gateway timeout) error ratio exceeds 2% over 5m."
 
       - alert: IngressLatencyP99High
         expr: |
           histogram_quantile(
             0.99,
-            sum by (le, ingress) (rate(nginx_ingress_controller_request_duration_seconds_bucket[5m]))
+            sum by (le, namespace, ingress) (rate(nginx_ingress_controller_request_duration_seconds_bucket[5m]))
           ) > 0.25
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "High p99 latency on ingress {{ $labels.ingress }}"
+          summary: "High p99 latency on {{ $labels.namespace }}/{{ $labels.ingress }}"
           description: "99th percentile request duration exceeded 250ms for 5 minutes."
 
       - alert: CoreDnsServfailSpike
