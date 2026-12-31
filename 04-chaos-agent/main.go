@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -10,10 +11,10 @@ import (
 )
 
 type HealthResponse struct {
-	Status    string    `json:"status"`
-	Timestamp time.Time `json:"timestamp"`
-	Goroutines int      `json:"goroutines"`
-	MemoryAllocMB uint64 `json:"memory_alloc_mb"`
+	Status        string    `json:"status"`
+	Timestamp     time.Time `json:"timestamp"`
+	Goroutines    int       `json:"goroutines"`
+	MemoryAllocMB uint64    `json:"memory_alloc_mb"`
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -29,20 +30,16 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w.Encode(resp))
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func metricsHandler(w http.ResponseWriter, r *http.Request) {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	w.WriteHeader(http.StatusOK)
-	log.Printf("Metrics scraped from %s", r.RemoteAddr)
-	
+
 	_, _ = w.Write([]byte("# HELP chaos_agent_goroutines Active goroutines\n"))
 	_, _ = w.Write([]byte("# TYPE chaos_agent_goroutines gauge\n"))
-	_, _ = w.Write([]byte(string(runtime.NumGoroutine()) + "\n"))
+	_, _ = w.Write([]byte(fmt.Sprintf("chaos_agent_goroutines %d\n", runtime.NumGoroutine())))
 }
 
 func main() {
